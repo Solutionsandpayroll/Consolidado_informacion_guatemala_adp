@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Employee {
+  id     String         @id
+  name   String
+  dpi    String?
+  values PayrollValue[]
+
+  @@map("employees")
+}
+
+model Period {
+  id       Int            @id @default(autoincrement())
+  month    Int
+  quincena Int
+  label    String         @unique
+  fileName String         @unique
+  values   PayrollValue[]
+
+  @@unique([month, quincena])
+  @@map("periods")
+}
+
+model Concept {
+  id     Int            @id @default(autoincrement())
+  key    String         @unique
+  name   String
+  section String
+  order  Int
+  values PayrollValue[]
+
+  @@map("concepts")
+}
+
+model PayrollValue {
+  employeeId String
+  periodId   Int
+  conceptId  Int
+  amount     Decimal  @db.Decimal(14, 4)
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  period   Period   @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  concept  Concept  @relation(fields: [conceptId], references: [id], onDelete: Cascade)
+
+  @@id([employeeId, periodId, conceptId])
+  @@map("payroll_values")
+}

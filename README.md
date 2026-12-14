@@ -1,36 +1,137 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 🎨 Solutions & Payroll — Información de Empleados Aguinaldo
 
-## Getting Started
+Aplicación web (Next.js + Neon) que centraliza los conceptos de nómina de los archivos Excel de costos (Julio–Noviembre, por quincena) y permite consultarlos por **ID de empleado**, con totales acumulados, desglose por quincena, filtro por conceptos y deducciones individuales.
 
-First, run the development server:
+## ✨ ¿Para qué sirve?
+
+- Consolida en una base de datos los 10 archivos Excel (`public/Documentos Excel/*.xlsx`), 2 por mes (1Q y 2Q).
+- Permite buscar un empleado por su **ID EMPLEADO** y ver, por concepto:
+  - El **total acumulado** de todos los periodos.
+  - El **desglose por quincena** (columnas Julio 1Q … Noviembre 2Q).
+- Filtrar por uno o varios conceptos (chips) para aislar la información.
+- Ingresar **deducciones individuales por concepto** cuando hay filtro activo: cada deducción se resta del total de su concepto y el resultado se refleja en la fila TOTAL.
+
+## 🧱 Stack
+
+| Capa | Tecnología |
+|---|---|
+| Framework | Next.js 16 (App Router, JavaScript) |
+| Estilos | CSS puro (template corporativo S&P, `src/app/globals.css`) |
+| Base de datos | PostgreSQL serverless en **Neon** |
+| ORM | Prisma 7 (con `@prisma/adapter-pg`) |
+| Lectura de Excel | SheetJS (`xlsx`) |
+
+## 🚀 Cómo ejecutar
 
 ```bash
+# 1. Instalar dependencias (ejecuta prisma generate automáticamente)
+npm install
+
+# 2. Configurar la conexión: archivo .env en la raíz
+DATABASE_URL="postgresql://usuario:password@endpoint.neon.tech/neondb?sslmode=require&channel_binding=require"
+
+# 3. (Solo la primera vez) crear las tablas en Neon
+npm run db:migrate
+
+# 4. Servidor de desarrollo
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abrir http://localhost:3000.
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+## 🔄 Proceso de importación de los Excel
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Copiar los archivos `.xlsx` a `public/Documentos Excel/` (cada uno debe tener la hoja `InvoiceDetails`).
+2. Ejecutar la importación:
 
-## Learn More
+```bash
+curl -X POST http://localhost:3000/api/import
+```
 
-To learn more about Next.js, take a look at the following resources:
+o desde PowerShell:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/import"
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+3. La respuesta JSON trae un reporte por archivo: periodo detectado, empleados, valores cargados y advertencias de validación.
 
-## Deploy on Vercel
+### Reglas del importador (`src/lib/importer.js`)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- **Encabezados**: fila 3 de `InvoiceDetails`; los datos empiezan en la fila 4.
+- **Fin de datos**: se ignora toda fila sin valor en **ID EMPLEADO** (esto descarta la fila TOTAL, filas en blanco y filas sueltas con valores). El `0` cuenta como sin ID.
+- **Periodo**: se deduce del nombre del archivo (mes + `1Q`/`2Q`).
+- **Idempotente**: reimportar un archivo borra primero sus valores anteriores (no duplica).
+- **Validación**: compara `TOTAL DEVENGO` de cada fila contra la suma de los conceptos de nómina (excluyendo "Sueldo Básico", que en las hojas es columna de referencia y no forma parte del devengo).
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Mapeo de conceptos (`src/lib/concepts.js`)
+
+Los encabezados varían entre archivos; se unifican en 20 conceptos canónicos. Ejemplos:
+
+| Variantes en los Excel | Concepto canónico |
+|---|---|
+| `SUELDO BASICO`, `Sueldo Mes` | Sueldo Básico |
+| `SALARIO`, `Salario.. - 001050`, `001050 Salario` | Salario (001050) |
+| `BONO DECRETO 79-89`, `Bonificacion Incentivo - 001751`, `001751 Bonificacion Incentivo` | Bonificación Incentivo 79-89 (001751) |
+| `VIATICO POR DESPLAZAMIENTO`, `Viaticos Por Desplazamiento`, `001126 Viaticos por Desplazami` | Viáticos por Desplazamiento (001126) |
+| `Horas Extras`, `001068 Horas Extras 1.50%` | Horas Extras (001068) |
+| `COSTOS RECULTAMIENTO`, `COSTOS DE RECLUTAMIENTO` | Costos de Reclutamiento |
+| `Daños y Perjuicios`, `DAÑOS Y PERJUICIOS` | Daños y Perjuicios |
+
+Se **excluyen** por diseño: totales calculados (`TOTAL DEVENGO`, `DEVENGADOS`, `COSTO TOTAL`/`TOTAL COST`, `TOTAL`) y columnas de base duplicadas (`BASE`/`BASIC`/`BASICO`/`SALARIO BASICO`).
+
+Si un Excel nuevo trae un encabezado desconocido, la importación falla con un mensaje indicando la columna; se agrega al `HEADER_MAP` de `src/lib/concepts.js` y se reimporta.
+
+## 🗄️ Modelo de datos (Prisma)
+
+```
+Employee (id = ID EMPLEADO, name, dpi)
+Period   (month, quincena, label, fileName)      → 1 por archivo/quincena
+Concept  (key, name, section, order)             → catálogo de 20 conceptos
+PayrollValue (employeeId + periodId + conceptId → amount)  ← clave compuesta
+```
+
+Formato "largo": una fila por empleado × quincena × concepto. Así los totales son simples sumas y agregar meses solo requiere importar el archivo nuevo.
+
+## 🔌 API
+
+| Endpoint | Método | Descripción |
+|---|---|---|
+| `/api/import` | POST | Importa todos los `.xlsx` de `public/Documentos Excel` y devuelve el reporte |
+| `/api/employees/[id]` | GET | Empleado, periodos disponibles y conceptos con `total` y `byPeriod` |
+
+## 🖥️ Uso de la interfaz
+
+1. Escribir el **ID de empleado** (ej. `160252393220`) y presionar **Buscar**.
+2. Ver la tabla: fila por concepto con su Total y el desglose por quincena; agrupada por sección (Nómina, Costo Empleador, Otros Costos, Total Quetzales).
+3. **Filtrar**: hacer clic en los chips de conceptos (selección múltiple). Aparece la columna **Deducción** con un input por concepto.
+4. Escribir una deducción: el Total de ese concepto se reduce y la fila **TOTAL** muestra la suma neta (y el acumulado de deducciones).
+5. **Limpiar filtro** para volver a la vista completa.
+
+## 📦 Scripts npm
+
+| Script | Acción |
+|---|---|
+| `npm run dev` | Servidor de desarrollo |
+| `npm run build` | `prisma generate` + build de producción |
+| `npm run start` | Servidor de producción |
+| `npm run db:migrate` | `prisma migrate dev` (crear/aplicar migraciones) |
+| `npm run db:deploy` | `prisma migrate deploy` (para producción) |
+| `npm run db:studio` | Prisma Studio (explorar la BD visualmente) |
+
+## 🆕 Agregar un mes nuevo (ej. Diciembre)
+
+1. Copiar los Excel `1Q` y `2Q` a `public/Documentos Excel/` (el nombre debe contener el mes y la quincena).
+2. Volver a lanzar `POST /api/import`.
+3. Si aparecen encabezados sin mapear en el reporte, agregarlos a `src/lib/concepts.js` y repetir.
+
+## ⚠️ Notas importantes
+
+- **`.env` no se sube a Git** (ya está en `.gitignore`). La cadena de conexión de Neon es sensible.
+- `src/generated/prisma` es código generado (también ignorado por Git); se recrea con `prisma generate`.
+- Los Excel están dentro de `public/`, por lo que son accesibles por URL directa. Si contienen datos sensibles, mover la carpeta fuera de `public/` (ej. a la raíz `documentos/`) y ajustar `EXCEL_DIR` en `src/lib/importer.js`.
+- La conexión usada es la **Pooled** de Neon (con `-pooler`); funciona tanto para la app como para las migraciones.
+
+## 📄 Licencia
+
+© 2026 Solutions & Payroll. Uso interno.
