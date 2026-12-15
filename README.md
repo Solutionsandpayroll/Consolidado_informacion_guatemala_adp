@@ -86,9 +86,10 @@ Si un Excel nuevo trae un encabezado desconocido, la importación falla con un m
 
 ```
 Employee (id = ID EMPLEADO, name, dpi)
-Period   (month, quincena, label, fileName)      → 1 por archivo/quincena
-Concept  (key, name, section, order)             → catálogo de 20 conceptos
+Period   (year, month, quincena, label, fileName) → 1 por quincena; unique(year, month, quincena)
+Concept  (key, name, section, order)             → catálogo de 20 conceptos + los custom que se creen
 PayrollValue (employeeId + periodId + conceptId → amount)  ← clave compuesta
+HeaderMapping (headerKey unique → conceptKey)    → mapeos guardados por el usuario al importar
 ```
 
 Formato "largo": una fila por empleado × quincena × concepto. Así los totales son simples sumas y agregar meses solo requiere importar el archivo nuevo.
@@ -98,15 +99,37 @@ Formato "largo": una fila por empleado × quincena × concepto. Así los totales
 | Endpoint | Método | Descripción |
 |---|---|---|
 | `/api/import` | POST | Importa todos los `.xlsx` de `public/Documentos Excel` y devuelve el reporte |
-| `/api/employees/[id]` | GET | Empleado, periodos disponibles y conceptos con `total` y `byPeriod` |
+| `/api/upload/preview` | POST | Analiza un Excel subido (multipart) sin guardarlo: periodo, stats, advertencias |
+| `/api/upload/commit` | POST | Importa el Excel subido al periodo confirmado (reemplaza si ya existe) |
+| `/api/employees/[id]` | GET | Empleado, periodos disponibles y conceptos con `total` y `byPeriod`. Acepta `?year=YYYY` |
 
 ## 🖥️ Uso de la interfaz
 
 1. Escribir el **ID de empleado** (ej. `160252393220`) y presionar **Buscar**.
 2. Ver la tabla: fila por concepto con su Total y el desglose por quincena; agrupada por sección (Nómina, Costo Empleador, Otros Costos, Total Quetzales).
-3. **Filtrar**: hacer clic en los chips de conceptos (selección múltiple). Aparece la columna **Deducción** con un input por concepto.
+3. **Filtrar**: hacer clic en los chips de conceptos (selección múltiple). Aparece la columna **Deducción** con un input por concepto. Si hay datos de varios años, aparece el filtro **Año** para no mezclar periodos en los totales.
 4. Escribir una deducción: el Total de ese concepto se reduce y la fila **TOTAL** muestra la suma neta (y el acumulado de deducciones).
 5. **Limpiar filtro** para volver a la vista completa.
+
+## ⬆️ Importar quincenas nuevas desde la UI
+
+En la card **"Importar quincena"**:
+
+1. Arrastrar o seleccionar el `.xlsx` (hoja `InvoiceDetails`).
+2. El sistema analiza el archivo **sin tocar la base de datos** y muestra una vista previa: periodo detectado del nombre, nº de empleados/filas y advertencias de validación.
+3. **Encabezados sin relacionar**: si el archivo trae columnas desconocidas, el usuario debe decidir una por una antes de poder confirmar:
+   - **Asignar a un concepto existente**,
+   - **Crear concepto nuevo** (nombre + sección), o
+   - **Ignorar la columna**.
+   
+   Con opción "Recordar para archivos futuros" (se guarda en la tabla `header_mappings`; los siguientes archivos ya no vuelven a preguntar).
+4. El usuario **confirma siempre** año, mes y quincena (pre-rellenados cuando el nombre lo permite).
+5. Si el periodo (año+mes+quincena) **ya existe**, se avisa y al confirmar se **reemplaza** con una transacción atómica (nunca queda a medias).
+6. Resultado: resumen con empleados importados, valores guardados y si hubo reemplazo.
+
+Endpoints: `POST /api/upload/preview` (análisis) y `POST /api/upload/commit` (guardar). El archivo no se persiste en disco; la base de datos es la fuente de verdad.
+
+> ⚠️ Sin autenticación: cualquiera con acceso a la URL puede importar/reemplazar periodos. Restringir a red interna o agregar un token si se publica.
 
 ## 📦 Scripts npm
 

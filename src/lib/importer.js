@@ -6,20 +6,49 @@ import { CONCEPTS, mapHeader, normalizeHeader } from "./concepts";
 
 const EXCEL_DIR = path.join(process.cwd(), "public", "Documentos Excel");
 
-const MONTHS = [
-  { re: /julio|jul\b/i, month: 7, label: "Julio" },
-  { re: /aug/i, month: 8, label: "Agosto" },
-  { re: /sep/i, month: 9, label: "Septiembre" },
-  { re: /oct/i, month: 10, label: "Octubre" },
-  { re: /nov/i, month: 11, label: "Noviembre" },
+export const MONTHS = [
+  { name: "Enero", month: 1 },
+  { name: "Febrero", month: 2 },
+  { name: "Marzo", month: 3 },
+  { name: "Abril", month: 4 },
+  { name: "Mayo", month: 5 },
+  { name: "Junio", month: 6 },
+  { name: "Julio", month: 7 },
+  { name: "Agosto", month: 8 },
+  { name: "Septiembre", month: 9 },
+  { name: "Octubre", month: 10 },
+  { name: "Noviembre", month: 11 },
+  { name: "Diciembre", month: 12 },
 ];
 
-function parsePeriod(fileName) {
-  const m = MONTHS.find((x) => x.re.test(fileName));
+const MONTH_PATTERNS = [
+  { re: /julio|jul\b/i, month: 7 },
+  { re: /agosto|aug/i, month: 8 },
+  { re: /septiembre|sept|sep\b/i, month: 9 },
+  { re: /octubre|oct/i, month: 10 },
+  { re: /noviembre|nov/i, month: 11 },
+  { re: /diciembre|dic/i, month: 12 },
+  { re: /enero|ene\b/i, month: 1 },
+  { re: /febrero|feb/i, month: 2 },
+  { re: /marzo|mar\b/i, month: 3 },
+  { re: /abril|abr\b/i, month: 4 },
+  { re: /mayo|may\b/i, month: 5 },
+  { re: /junio|jun\b/i, month: 6 },
+];
+
+export function detectPeriod(fileName) {
+  const yearMatch = fileName.match(/20\d{2}/);
+  const m = MONTH_PATTERNS.find((x) => x.re.test(fileName));
   const q = /2\s*Q/i.test(fileName) ? 2 : /1\s*Q/i.test(fileName) ? 1 : null;
-  if (!m || !q) throw new Error(`No se pudo determinar periodo de: ${fileName}`);
-  return { month: m.month, quincena: q, label: `${m.label} ${q}Q` };
+  return {
+    year: yearMatch ? Number(yearMatch[0]) : null,
+    month: m ? m.month : null,
+    quincena: q,
+  };
 }
+
+export const periodLabel = (year, month, quincena) =>
+  `${MONTHS[month - 1].name} ${quincena}Q ${year}`;
 
 function toNumber(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
@@ -30,10 +59,39 @@ function toNumber(v) {
   return null;
 }
 
-function parseWorkbook(filePath) {
-  const wb = XLSX.readFile(filePath, { cellDates: false });
+export function readWorkbookFromBuffer(buffer) {
+  return XLSX.read(buffer, { type: "buffer", cellDates: false });
+}
+
+function slugKey(name) {
+  return (
+    "CUSTOM_" +
+    normalizeHeader(name)
+      .normalize("NFD")
+      .replace(/[^\w\s-]/g, "")
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 50)
+  );
+}
+
+async function buildResolver(overrideMap) {
+  const mappings = await prisma.headerMapping.findMany();
+  const dbMap = new Map(mappings.map((m) => [m.headerKey, m.conceptKey]));
+  return (rawHeader) => {
+    const n = normalizeHeader(rawHeader);
+    if (!n) return { status: "empty" };
+    if (overrideMap && overrideMap.has(n)) return { status: "mapped", key: overrideMap.get(n) };
+    if (dbMap.has(n)) return { status: "mapped", key: dbMap.get(n) };
+    return mapHeader(rawHeader);
+  };
+}
+
+export async function parseWorkbook(wb, overrideMap) {
+  const resolve = await buildResolver(overrideMap);
   const ws = wb.Sheets["InvoiceDetails"];
-  if (!ws) throw new Error("Falta la hoja InvoiceDetails");
+  if (!ws) throw new Error("El archivo no tiene la hoja 'InvoiceDetails'");
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null });
   const headerRow = rows[2] || [];
 
@@ -41,7 +99,8 @@ function parseWorkbook(filePath) {
   let nameCol = null;
   let dpiCol = null;
   let totalDevengoCol = null;
-  const colConcepts = new Map(); // colIndex -> concept key
+  const colConcepts = new Map();
+  const unknown = [];
 
   for (let c = 0; c < headerRow.length; c++) {
     const n = normalizeHeader(headerRow[c]);
@@ -62,12 +121,13 @@ function parseWorkbook(filePath) {
       totalDevengoCol = c;
       continue;
     }
-    const m = mapHeader(headerRow[c]);
+    const m = resolve(headerRow[c]);
     if (m.status === "mapped") colConcepts.set(c, m.key);
-    else if (m.status === "unknown") return { error: `Encabezado sin mapear: "${headerRow[c]}"` };
+    else if (m.status === "unknown")
+      unknown.push({ header: String(headerRow[c]).replace(/\s+/g, " ").trim(), normalized: n });
   }
 
-  if (idCol === null) return { error: "No se encontro columna ID EMPLEADO" };
+  if (idCol === null) throw new Error("No se encontro la columna ID EMPLEADO en la fila 3");
 
   const dataRows = [];
   const warnings = [];
@@ -115,7 +175,139 @@ function parseWorkbook(filePath) {
     dataRows.push({ id, name, dpi, values });
   }
 
-  return { dataRows, warnings };
+  return { dataRows, warnings, unknown };
+}
+
+function aggregateByEmployee(dataRows) {
+  const byEmployee = new Map();
+  for (const row of dataRows) {
+    if (!byEmployee.has(row.id)) {
+      byEmployee.set(row.id, { name: row.name, dpi: row.dpi, values: new Map() });
+    }
+    const emp = byEmployee.get(row.id);
+    if (row.name) emp.name = row.name;
+    if (row.dpi) emp.dpi = row.dpi;
+    for (const [key, v] of row.values) {
+      emp.values.set(key, (emp.values.get(key) ?? 0) + v);
+    }
+  }
+  return byEmployee;
+}
+
+export async function importPeriod(wb, { year, month, quincena, fileName, decisions = [] }) {
+  // 1. Aplicar decisiones del usuario sobre encabezados desconocidos
+  const overrideMap = new Map();
+  for (const d of decisions) {
+    if (d.action === "map" && d.conceptKey) {
+      overrideMap.set(d.header, d.conceptKey);
+      if (d.persist) {
+        await prisma.headerMapping.upsert({
+          where: { headerKey: d.header },
+          create: { headerKey: d.header, conceptKey: d.conceptKey },
+          update: { conceptKey: d.conceptKey },
+        });
+      }
+    } else if (d.action === "new" && d.newConceptName) {
+      const key = d.newConceptKey || slugKey(d.newConceptName);
+      const maxOrder = await prisma.concept.aggregate({ _max: { order: true } });
+      await prisma.concept.upsert({
+        where: { key },
+        create: {
+          key,
+          name: d.newConceptName.trim(),
+          section: d.newConceptSection || "otros",
+          order: (maxOrder._max.order ?? 0) + 1,
+        },
+        update: { name: d.newConceptName.trim(), section: d.newConceptSection || "otros" },
+      });
+      overrideMap.set(d.header, key);
+      if (d.persist) {
+        await prisma.headerMapping.upsert({
+          where: { headerKey: d.header },
+          create: { headerKey: d.header, conceptKey: key },
+          update: { conceptKey: key },
+        });
+      }
+    }
+    // action === "ignore": no se guarda nada para esa columna
+  }
+
+  // 2. Parsear con resolutor (override + mapeos de BD + estaticos)
+  const parsed = await parseWorkbook(wb, overrideMap);
+  const label = periodLabel(year, month, quincena);
+  const byEmployee = aggregateByEmployee(parsed.dataRows);
+
+  const conceptRows = await prisma.concept.findMany();
+  const conceptIdByKey = new Map(conceptRows.map((c) => [c.key, c.id]));
+
+  const payload = [];
+  for (const [empId, emp] of byEmployee) {
+    for (const [key, amount] of emp.values) {
+      payload.push({ employeeId: empId, conceptKey: key, amount });
+    }
+  }
+
+  let replacedEmployees = 0;
+
+  // empleados fuera de la transaccion (idempotente y acorta la ventana transaccional)
+  for (const [empId, emp] of byEmployee) {
+    await prisma.employee.upsert({
+      where: { id: empId },
+      create: { id: empId, name: emp.name || empId, dpi: emp.dpi },
+      update: { name: emp.name || undefined, dpi: emp.dpi || undefined },
+    });
+  }
+
+  await prisma.$transaction(
+    async (tx) => {
+      const existing = await tx.period.findUnique({
+        where: { year_month_quincena: { year, month, quincena } },
+      });
+      const period = existing
+        ? await tx.period.update({
+            where: { id: existing.id },
+            data: { label, fileName },
+          })
+        : await tx.period.create({ data: { year, month, quincena, label, fileName } });
+
+      if (existing) {
+        const prev = await tx.payrollValue.groupBy({
+          by: ["employeeId"],
+          where: { periodId: existing.id },
+        });
+        replacedEmployees = prev.length;
+        await tx.payrollValue.deleteMany({ where: { periodId: period.id } });
+      }
+
+      if (payload.length) {
+        await tx.payrollValue.createMany({
+          data: payload.map((p) => ({
+            employeeId: p.employeeId,
+            periodId: period.id,
+            conceptId: conceptIdByKey.get(p.conceptKey),
+            amount: p.amount,
+          })),
+        });
+      }
+    },
+    { timeout: 120000, maxWait: 10000 }
+  );
+
+  return {
+    label,
+    fileName,
+    empleados: byEmployee.size,
+    valores: payload.length,
+    reemplazo: existingLabelInfo(replacedEmployees),
+    unknown: parsed.unknown,
+    warnings: parsed.warnings,
+  };
+}
+
+function existingLabelInfo(count) {
+  return count > 0
+    ? { reemplazado: true, empleadosPrevios: count }
+    : { reemplazado: false, empleadosPrevios: 0 };
 }
 
 export async function importAll() {
@@ -123,7 +315,6 @@ export async function importAll() {
     .readdirSync(EXCEL_DIR)
     .filter((f) => f.endsWith(".xlsx") && !f.startsWith("~$"));
 
-  // 1. Catalogo de conceptos
   for (const c of CONCEPTS) {
     await prisma.concept.upsert({
       where: { key: c.key },
@@ -131,66 +322,28 @@ export async function importAll() {
       update: { name: c.name, section: c.section, order: c.order },
     });
   }
-  const conceptRows = await prisma.concept.findMany();
-  const conceptIdByKey = new Map(conceptRows.map((c) => [c.key, c.id]));
 
   const report = [];
 
   for (const fileName of files) {
-    const periodInfo = parsePeriod(fileName);
-    const parsed = parseWorkbook(path.join(EXCEL_DIR, fileName));
-    if (parsed.error) {
-      report.push({ file: fileName, error: parsed.error });
+    const detected = detectPeriod(fileName);
+    if (!detected.month || !detected.quincena) {
+      report.push({ file: fileName, error: "No se pudo detectar mes/quincena del nombre" });
       continue;
     }
-
-    const period = await prisma.period.upsert({
-      where: { fileName },
-      create: { ...periodInfo, fileName },
-      update: { ...periodInfo },
-    });
-
-    // reimportacion idempotente
-    await prisma.payrollValue.deleteMany({ where: { periodId: period.id } });
-
-    // agregar valores duplicados del mismo empleado/concepto dentro del archivo
-    const byEmployee = new Map();
-    for (const row of parsed.dataRows) {
-      if (!byEmployee.has(row.id)) byEmployee.set(row.id, { name: row.name, dpi: row.dpi, values: new Map() });
-      const emp = byEmployee.get(row.id);
-      if (row.name) emp.name = row.name;
-      if (row.dpi) emp.dpi = row.dpi;
-      for (const [key, v] of row.values) {
-        emp.values.set(key, (emp.values.get(key) ?? 0) + v);
-      }
-    }
-
-    const payload = [];
-    for (const [empId, emp] of byEmployee) {
-      await prisma.employee.upsert({
-        where: { id: empId },
-        create: { id: empId, name: emp.name || empId, dpi: emp.dpi },
-        update: { name: emp.name || undefined, dpi: emp.dpi || undefined },
+    const year = detected.year ?? 2026;
+    try {
+      const wb = XLSX.readFile(path.join(EXCEL_DIR, fileName));
+      const result = await importPeriod(wb, {
+        year,
+        month: detected.month,
+        quincena: detected.quincena,
+        fileName,
       });
-      for (const [key, amount] of emp.values) {
-        payload.push({
-          employeeId: empId,
-          periodId: period.id,
-          conceptId: conceptIdByKey.get(key),
-          amount,
-        });
-      }
+      report.push({ file: fileName, ...result });
+    } catch (err) {
+      report.push({ file: fileName, error: String(err?.message || err) });
     }
-
-    if (payload.length) await prisma.payrollValue.createMany({ data: payload });
-
-    report.push({
-      file: fileName,
-      periodo: period.label,
-      empleados: byEmployee.size,
-      valores: payload.length,
-      warnings: parsed.warnings,
-    });
   }
 
   return report;

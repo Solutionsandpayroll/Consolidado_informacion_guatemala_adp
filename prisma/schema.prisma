@@ -18,13 +18,14 @@ model Employee {
 
 model Period {
   id       Int            @id @default(autoincrement())
+  year     Int
   month    Int
   quincena Int
   label    String         @unique
   fileName String         @unique
   values   PayrollValue[]
 
-  @@unique([month, quincena])
+  @@unique([year, month, quincena])
   @@map("periods")
 }
 
@@ -51,4 +52,13 @@ model PayrollValue {
 
   @@id([employeeId, periodId, conceptId])
   @@map("payroll_values")
+}
+
+model HeaderMapping {
+  id         Int      @id @default(autoincrement())
+  headerKey  String   @unique @map("header_key")
+  conceptKey String   @map("concept_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("header_mappings")
 }
