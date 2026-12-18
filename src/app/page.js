@@ -70,11 +70,7 @@ export default function Home() {
       : result?.periods ?? [];
 
   const hasFilter = selectedConcepts.length > 0;
-
-  const baseConcepts =
-    result && hasFilter
-      ? result.concepts.filter((c) => selectedConcepts.includes(c.key))
-      : result?.concepts ?? [];
+  const pass = (c) => !hasFilter || selectedConcepts.includes(c.key);
 
   const netOf = (c) => {
     const base = yearFilter
@@ -85,7 +81,22 @@ export default function Home() {
 
   const deductionOf = (key) => parseFloat(String(deductions[key] ?? "").replace(/,/g, ".")) || 0;
 
-  const visibleConcepts = baseConcepts.map((c) => ({ ...c, netTotal: netOf(c) }));
+  const generalConcepts = result
+    ? result.concepts.filter((c) => (c.windowType ?? "none") === "none" && pass(c))
+    : [];
+
+  const visibleConcepts = generalConcepts.map((c) => ({ ...c, netTotal: netOf(c) }));
+
+  const windowConcepts = result
+    ? result.concepts
+        .filter((c) => (c.windowType ?? "none") !== "none" && pass(c))
+        .map((c) => {
+          const isLoop = c.windowType === "aguinaldo" || c.windowType === "bono14";
+          const periods = isLoop ? (c.conceptPeriods ?? []) : displayedPeriods;
+          const total = periods.reduce((a, p) => a + (c.byPeriod[p] ?? 0), 0);
+          return { ...c, tablePeriods: periods, netTotal: total };
+        })
+    : [];
 
   const grandTotal = visibleConcepts.reduce(
     (acc, c) => acc + c.netTotal - (hasFilter ? deductionOf(c.key) : 0),
@@ -362,53 +373,137 @@ export default function Home() {
                       ))}
                     </div>
                   </div>
-
-                  <div className="table-wrapper">
-                    <table className="results-table">
-                      <thead>
-                        <tr>
-                          <th>Concepto</th>
-                          {hasFilter && <th>Deducción</th>}
-                          <th>Total</th>
-                          {displayedPeriods.map((p) => (
-                            <th key={p}>{p}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {sectionsShown.map((section) => (
-                          <SectionRows
-                            key={section}
-                            section={section}
-                            concepts={rowsBySection[section]}
-                            periods={displayedPeriods}
-                            hasFilter={hasFilter}
-                            deductions={deductions}
-                            deductionOf={deductionOf}
-                            setDeductionFor={(key, value) =>
-                              setDeductions((prev) => ({ ...prev, [key]: value }))
-                            }
-                          />
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr>
-                          <td>TOTAL</td>
-                          {hasFilter && (
-                            <td className="deduction-sum">
-                              {fmt.format(visibleConcepts.reduce((a, c) => a + deductionOf(c.key), 0))}
-                            </td>
-                          )}
-                          <td>{fmt.format(grandTotal)}</td>
-                          {displayedPeriods.map((p) => (
-                            <td key={p}>{fmt.format(periodTotals[p])}</td>
-                          ))}
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
                 </div>
               </div>
+
+              {windowConcepts.map((c) => (
+                <div className="card" key={c.key}>
+                  <div className="card-header">
+                    <h2>{c.name}</h2>
+                    <p className="description">
+                      {c.windowLabel ?? "Histórico completo"}
+                      {hasFilter ? " · puede deducir un monto individual" : ""}
+                    </p>
+                  </div>
+                  <div className="card-body">
+                    <div className="table-wrapper">
+                      <table className="results-table">
+                        <thead>
+                          <tr>
+                            <th>Concepto</th>
+                            {hasFilter && <th>Deducción</th>}
+                            <th>Total</th>
+                            {c.tablePeriods.map((p) => (
+                              <th key={p}>{p}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td>{c.name}</td>
+                            {hasFilter && (
+                              <td>
+                                <input
+                                  className="deduction-input"
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="0.00"
+                                  value={deductions[c.key] ?? ""}
+                                  onChange={(e) =>
+                                    setDeductions((prev) => ({ ...prev, [c.key]: e.target.value }))
+                                  }
+                                />
+                              </td>
+                            )}
+                            <td className="total-cell">
+                              {fmt.format(
+                                c.netTotal - (hasFilter ? deductionOf(c.key) : 0)
+                              )}
+                            </td>
+                            {c.tablePeriods.map((p) => (
+                              <td key={p}>
+                                {c.byPeriod[p] !== undefined && c.byPeriod[p] !== 0
+                                  ? fmt.format(c.byPeriod[p])
+                                  : "—"}
+                              </td>
+                            ))}
+                          </tr>
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td>TOTAL</td>
+                            {hasFilter && (
+                              <td className="deduction-sum">{fmt.format(deductionOf(c.key))}</td>
+                            )}
+                            <td>{fmt.format(c.netTotal - (hasFilter ? deductionOf(c.key) : 0))}</td>
+                            {c.tablePeriods.map((p) => (
+                              <td key={p}>{fmt.format(c.byPeriod[p] ?? 0)}</td>
+                            ))}
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              {visibleConcepts.length > 0 && (
+                <div className="card">
+                  <div className="card-header">
+                    <h2>Conceptos generales</h2>
+                    <p className="description">
+                      Suma del histórico completo de las quincenas importadas.
+                    </p>
+                  </div>
+                  <div className="card-body">
+                    <div className="table-wrapper">
+                      <table className="results-table">
+                        <thead>
+                          <tr>
+                            <th>Concepto</th>
+                            {hasFilter && <th>Deducción</th>}
+                            <th>Total</th>
+                            {displayedPeriods.map((p) => (
+                              <th key={p}>{p}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sectionsShown.map((section) => (
+                            <SectionRows
+                              key={section}
+                              section={section}
+                              concepts={rowsBySection[section]}
+                              periods={displayedPeriods}
+                              hasFilter={hasFilter}
+                              deductions={deductions}
+                              deductionOf={deductionOf}
+                              setDeductionFor={(key, value) =>
+                                setDeductions((prev) => ({ ...prev, [key]: value }))
+                              }
+                            />
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td>TOTAL</td>
+                            {hasFilter && (
+                              <td className="deduction-sum">
+                                {fmt.format(visibleConcepts.reduce((a, c) => a + deductionOf(c.key), 0))}
+                              </td>
+                            )}
+                            <td>{fmt.format(grandTotal)}</td>
+                            {displayedPeriods.map((p) => (
+                              <td key={p}>{fmt.format(periodTotals[p])}</td>
+                            ))}
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
             </>

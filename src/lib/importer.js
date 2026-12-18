@@ -319,7 +319,7 @@ export async function importAll() {
     await prisma.concept.upsert({
       where: { key: c.key },
       create: c,
-      update: { name: c.name, section: c.section, order: c.order },
+      update: { name: c.name, section: c.section, order: c.order, windowType: c.windowType ?? "none" },
     });
   }
 

@@ -87,7 +87,7 @@ Si un Excel nuevo trae un encabezado desconocido, la importación falla con un m
 ```
 Employee (id = ID EMPLEADO, name, dpi)
 Period   (year, month, quincena, label, fileName) → 1 por quincena; unique(year, month, quincena)
-Concept  (key, name, section, order)             → catálogo de 20 conceptos + los custom que se creen
+Concept  (key, name, section, order, windowType) → catálogo de 20 conceptos + los custom; ventana por concepto
 PayrollValue (employeeId + periodId + conceptId → amount)  ← clave compuesta
 HeaderMapping (headerKey unique → conceptKey)    → mapeos guardados por el usuario al importar
 ```
@@ -104,6 +104,19 @@ Formato "largo": una fila por empleado × quincena × concepto. Así los totales
 | `/api/employees/[id]` | GET | Empleado, periodos disponibles y conceptos con `total` y `byPeriod`. Acepta `?year=YYYY` |
 
 ## 🖥️ Uso de la interfaz
+
+**Ventanas de acumulación por concepto.** Cada concepto tiene un `windowType`:
+
+| windowType | Comportamiento | Conceptos |
+|---|---|---|
+| `aguinaldo` | Suma solo Dic (N-1) – Nov (N) | Aguinaldo |
+| `bono14` | Suma solo Jul (N) – Jun (N+1) | Bono 14 |
+| `all` | Suma todo el histórico, en tabla propia | Vacaciones |
+| `none` | Suma todo el histórico, en la tabla general | Los demás |
+
+La ventana "actual" se ancla al **último periodo importado** (no a la fecha del sistema): al importar una quincena que cae en el siguiente loop (ej. Dic-2026 para el aguinaldo), las columnas y el total rotan automáticamente a la ventana nueva; los datos del loop anterior siguen en la BD pero dejan de mostrarse en esa tabla.
+
+En la vista de resultados, los conceptos con ventana propia (Aguinaldo, Bono 14, Vacaciones) se muestran en **tablas separadas y apiladas**, cada una con sus propias columnas; el resto va en la tabla "Conceptos generales". Todos se pueden seleccionar a la vez.
 
 1. Escribir el **ID de empleado** (ej. `160252393220`) y presionar **Buscar**.
 2. Ver la tabla: fila por concepto con su Total y el desglose por quincena; agrupada por sección (Nómina, Costo Empleador, Otros Costos, Total Quetzales).

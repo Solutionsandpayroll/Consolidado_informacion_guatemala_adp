@@ -30,12 +30,13 @@ model Period {
 }
 
 model Concept {
-  id     Int            @id @default(autoincrement())
-  key    String         @unique
-  name   String
-  section String
-  order  Int
-  values PayrollValue[]
+  id        Int            @id @default(autoincrement())
+  key       String         @unique
+  name      String
+  section   String
+  order     Int
+  windowType String        @default("none")
+  values    PayrollValue[]
 
   @@map("concepts")
 }
